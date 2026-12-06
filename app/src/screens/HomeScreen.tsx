@@ -436,19 +436,38 @@ export default function HomeScreen() {
     prevWeek.current = track.weekPct;
   }, [track.today.ringsClosed, track.weekPct]);
 
+  /*
+    The celebration's timers live in a REF, not in this effect's cleanup
+    (Trevor, Dec 5: "I just did the second session and Home did not update").
+
+    They used to be cleared by the effect's own cleanup — but the effect's
+    first act is `setStatCelebOwed(false)`, which changes one of its own deps,
+    so React immediately re-ran it and ran the cleanup FIRST, cancelling all
+    three timers before any could fire. The count-up never played and, worse,
+    `setRollFrom(null)` never ran: the cards stayed frozen on the pre-session
+    numbers (1/2, 28%) while Progress showed the truth (2/2, 29%), until Home
+    was rebuilt. Reproduced in isolation before fixing.
+
+    Now a timer is only cancelled when a NEWER celebration replaces it, or when
+    Home unmounts — never by its own state change.
+  */
+  const statCelebTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => statCelebTimers.current.forEach(clearTimeout), []);
+
   useEffect(() => {
     if (!statCelebOwed || queue.bigCeleb) return;
     setStatCelebOwed(false);
-
-    // Both cards at once, one chime for the pair. The chime carries the haptic
-    // with it (sfx.playSfx), so the buzz lands once too. The chime fires on the
-    // same tick the numbers start moving, so the sound IS the rollover.
-    const t0 = setTimeout(() => { setStatCeleb(true); playCelebrationSmall(); }, STAT_CELEB_ENTER_DELAY_MS);
-    const t1 = setTimeout(() => setStatCeleb(false), STAT_CELEB_ENTER_DELAY_MS + STAT_CELEB_HOLD_MS);
-    // Release the held values only after the roll has landed, so the cards
-    // never snap to the new number before the animation gets to it.
-    const t2 = setTimeout(() => setRollFrom(null), STAT_CELEB_ENTER_DELAY_MS + STAT_ROLL_MS + 80);
-    return () => { clearTimeout(t0); clearTimeout(t1); clearTimeout(t2); };
+    statCelebTimers.current.forEach(clearTimeout);
+    statCelebTimers.current = [
+      // Both cards at once, one chime for the pair. The chime carries the haptic
+      // with it (sfx.playSfx), so the buzz lands once too. The chime fires on the
+      // same tick the numbers start moving, so the sound IS the rollover.
+      setTimeout(() => { setStatCeleb(true); playCelebrationSmall(); }, STAT_CELEB_ENTER_DELAY_MS),
+      setTimeout(() => setStatCeleb(false), STAT_CELEB_ENTER_DELAY_MS + STAT_CELEB_HOLD_MS),
+      // Release the held values only after the roll has landed, so the cards
+      // never snap to the new number before the animation gets to it.
+      setTimeout(() => setRollFrom(null), STAT_CELEB_ENTER_DELAY_MS + STAT_ROLL_MS + 80),
+    ];
   }, [statCelebOwed, queue.bigCeleb]);
 
   /** live → frozen at the old number → rolling up to the new one. */
