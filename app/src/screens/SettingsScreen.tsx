@@ -10,7 +10,7 @@ import { BackButton } from '../components/ui';
 import { signOutUser } from '../api/auth';
 import { isLiveMode } from '../api/supabase';
 import { apiLive } from '../api/client';
-import { useStore, type Appearance } from '../store';
+import { useStore, type Appearance, clearCachedAffirmations } from '../store';
 import { clearAccountCache, membershipLabel, useAccount } from '../api/account';
 
 function ChevronRight() {
@@ -160,6 +160,7 @@ export default function SettingsScreen() {
           <Row label="Sign out" last onPress={async () => {
             await signOutUser(); // clears the persisted Supabase session in live mode
             clearAccountCache();
+            clearCachedAffirmations();
             nav.reset({ index: 0, routes: [{ name: 'Intro' }] });
           }} />
         </Card>

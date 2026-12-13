@@ -190,6 +190,13 @@ const greeting = () => {
 
 /** Backoff for a failed affirmations load; a new visit starts the ladder again. */
 const LOAD_RETRY_MS = [1500, 4000, 10000];
+/**
+ * Has this app process fetched the set from Supabase yet? (Dec 13.) The store
+ * now hydrates from an on-device cache so Home paints instantly, which means
+ * "store is non-empty" no longer implies "store is current" — Home still
+ * fetches once per launch and replaces the cache with what Postgres holds.
+ */
+let freshThisLaunch = false;
 
 /**
  * Home (design section 9). Affirmation rows are tracked sessions: audio or an
@@ -259,7 +266,7 @@ export default function HomeScreen() {
   }, []);
   useEffect(() => {
     const cur = useStore.getState().affirmations;
-    const needsReal = cur.length === 0 || (isLiveMode && cur === MOCK_AFFS);
+    const needsReal = cur.length === 0 || (isLiveMode && (cur === MOCK_AFFS || !freshThisLaunch));
     if (!needsReal) return;
     if (!isLiveMode) { set({ affirmations: MOCK_AFFS }); return; }
     let alive = true;
@@ -275,7 +282,13 @@ export default function HomeScreen() {
         timer = setTimeout(() => void attempt(n + 1), wait);
         return;
       }
-      if (saved.length) set({ affirmations: saved });
+      freshThisLaunch = true;
+      // Same set as the cache? Leave the store alone: a new array reference
+      // would make the audio session re-resolve every source for nothing.
+      if (saved.length) {
+        const now = useStore.getState().affirmations;
+        if (JSON.stringify(now) !== JSON.stringify(saved)) set({ affirmations: saved });
+      }
       else if (useStore.getState().affirmations.length === 0) set({ affirmations: MOCK_AFFS });
     };
     void attempt(0);

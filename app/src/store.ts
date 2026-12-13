@@ -22,6 +22,14 @@ const APPEARANCE_KEY = 'twoplus_appearance';
 type ScheduleFields = Partial<Pick<State, 'schedPlan' | 'freq' | 'awStart' | 'awEnd'>>;
 
 const SCHEDULE_KEY = 'twoplus_schedule';
+/**
+ * Last-known affirmation set, so Home paints it instantly on launch (Dec 13).
+ * Before this the set lived only in memory and every cold start waited on the
+ * network — usually a token refresh AND a query, since access tokens last an
+ * hour. Home still re-fetches every launch and replaces this; it is a cache,
+ * never the source of truth (Postgres is). Cleared on sign-out.
+ */
+const AFFS_KEY = 'twoplus_affirmations';
 
 interface State {
   // onboarding
@@ -281,6 +289,17 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* default light */ }
     set({ appearanceLoaded: true });
 
+    // Second, so Home has the set before the network does. Only fills an EMPTY
+    // store: if the live fetch already landed, it's newer than this cache.
+    try {
+      const raw = await AsyncStorage.getItem(AFFS_KEY);
+      const cached = raw ? (JSON.parse(raw) as AffirmationDTO[]) : null;
+      if (Array.isArray(cached) && cached.length && cached.every(a => a && typeof a.id === 'string' && typeof a.statement === 'string')
+        && get().affirmations.length === 0) {
+        set({ affirmations: cached });
+      }
+    } catch { /* corrupt cache: the live load fills it */ }
+
     // Before this (Oct 1) the schedule lived in memory only, so a Custom
     // cadence chosen in onboarding reverted to Prime 5× on the next launch.
     const sched = await AsyncStorage.getItem(SCHEDULE_KEY);
@@ -355,4 +374,23 @@ export function affText(s: Pick<State, 'affirmations' | 'edits' | 'reworded'>, i
   const a = s.affirmations[i];
   if (!a) return '';
   return s.edits[i] ?? (s.reworded[i] ? a.alt : a.statement);
+}
+
+/*
+  Persist every REAL set the store holds, whoever put it there (Home's load,
+  BuildScreen after generation, an edit). The mock is never cached — it has no
+  recordings, and caching it would re-create the Oct 18 "dead Player" on every
+  launch — and neither is an empty set: clearing goes through
+  clearCachedAffirmations() so it can only happen on purpose.
+*/
+useStore.subscribe((s, prev) => {
+  if (s.affirmations === prev.affirmations) return;
+  if (!s.affirmations.length || s.affirmations === MOCK_AFFS) return;
+  AsyncStorage.setItem(AFFS_KEY, JSON.stringify(s.affirmations)).catch(() => {});
+});
+
+/** Sign-out: one account's statements must never paint for the next. */
+export function clearCachedAffirmations(): void {
+  useStore.setState({ affirmations: [] });
+  AsyncStorage.removeItem(AFFS_KEY).catch(() => {});
 }
