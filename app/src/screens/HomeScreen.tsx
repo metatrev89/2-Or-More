@@ -23,7 +23,7 @@ import { loadExperienceLog, mergeLogs } from '../api/sessionsRepo';
 import { CelebStar, Confetti } from '../components/Celebration';
 import { affSet, affText, useStore } from '../store';
 import { useAudioSession } from '../audio/AudioSession';
-import { isLiveMode } from '../api/supabase';
+import { isLiveMode, supabase } from '../api/supabase';
 import { loadAffirmations, updateAffirmationText } from '../api/affirmationsRepo';
 import { MOCK_AFFS } from '../api/mockData';
 import { NOTIFS } from '../api/socialMock';
@@ -242,6 +242,21 @@ export default function HomeScreen() {
     genuinely empty or signed out, as before.
   */
   const visitSeq = useStore(s => s.visitSeq);
+  /*
+    Reload the moment auth recovers (Dec 13). An expired token whose refresh
+    fails (Supabase's edge returned 526 for ~2 min) leaves no usable session,
+    and nothing about that changes until supabase-js's own retry lands — which
+    emits TOKEN_REFRESHED. Re-running the load on that event heals Home in the
+    same visit instead of waiting for the next app foreground.
+  */
+  const [authTick, setAuthTick] = useState(0);
+  useEffect(() => {
+    if (!isLiveMode) return;
+    const { data } = supabase().auth.onAuthStateChange(event => {
+      if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') setAuthTick(t => t + 1);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
   useEffect(() => {
     const cur = useStore.getState().affirmations;
     const needsReal = cur.length === 0 || (isLiveMode && cur === MOCK_AFFS);
@@ -253,7 +268,11 @@ export default function HomeScreen() {
       const saved = await loadAffirmations();
       if (!alive) return;
       if (saved === null) {
-        if (n < LOAD_RETRY_MS.length) timer = setTimeout(() => void attempt(n + 1), LOAD_RETRY_MS[n]);
+        // Past the schedule, keep trying at the last interval for as long as
+        // Home is mounted: an outage can outlast any fixed list (Dec 13 ran ~2
+        // min), and a Home with no affirmations is never an acceptable rest.
+        const wait = LOAD_RETRY_MS[Math.min(n, LOAD_RETRY_MS.length - 1)];
+        timer = setTimeout(() => void attempt(n + 1), wait);
         return;
       }
       if (saved.length) set({ affirmations: saved });
@@ -262,7 +281,7 @@ export default function HomeScreen() {
     void attempt(0);
     return () => { alive = false; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visitSeq]);
+  }, [visitSeq, authTick]);
 
   /**
    * Pull experience history down once per launch and merge it into the local

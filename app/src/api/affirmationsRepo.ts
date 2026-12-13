@@ -31,14 +31,33 @@ const LABEL_TO_AREA: Record<string, string> = Object.fromEntries(
   Object.entries(AREA_TO_LABEL).map(([slug, label]) => [label, slug]),
 );
 
-async function currentUserId(): Promise<string | null> {
-  if (!isLiveMode) return null;
+/**
+ * Who is signed in — with "couldn't tell" kept apart from "nobody" (Dec 13).
+ *
+ * When the stored access token has expired, getSession() refreshes it over the
+ * network, and if that refresh FAILS it returns `{ session: null, error }`.
+ * That null means "unknown right now", not "signed out". Treating it as signed
+ * out made loadAffirmations answer `[]` ("account is empty") instead of null
+ * ("failed, retry"), so Home stopped looking: Supabase's edge returned 526 on
+ * the refresh for ~2 minutes and the real set never loaded, even after the
+ * refresh succeeded.
+ */
+type SessionUser = { id: string } | 'signedOut' | 'unknown';
+
+async function sessionUser(): Promise<SessionUser> {
+  if (!isLiveMode) return 'signedOut';
   try {
-    const { data } = await supabase().auth.getSession();
-    return data.session?.user.id ?? null;
+    const { data, error } = await supabase().auth.getSession();
+    if (data.session) return { id: data.session.user.id };
+    return error ? 'unknown' : 'signedOut';
   } catch {
-    return null;
+    return 'unknown';
   }
+}
+
+async function currentUserId(): Promise<string | null> {
+  const u = await sessionUser();
+  return typeof u === 'object' ? u.id : null;
 }
 
 /**
@@ -111,8 +130,9 @@ export async function updateAffirmationText(id: string, statement: string): Prom
  * (401).
  */
 export async function loadAffirmations(): Promise<AffirmationDTO[] | null> {
-  const userId = await currentUserId();
-  if (!userId) return [];
+  const who = await sessionUser();
+  if (who === 'unknown') return null; // token refresh failed — retry, never "empty"
+  if (who === 'signedOut') return [];
   const query = () => supabase()
     .from('affirmations')
     .select('id, goal_id, statement, is_identity, created_at, goals(area, raw_text, sort_order)')
